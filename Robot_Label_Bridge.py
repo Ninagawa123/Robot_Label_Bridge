@@ -391,6 +391,8 @@ _LEGACY_LINK_ALIASES: dict[str, str] = {
     "waist": "c_pelvis",
     "waist_link": "c_pelvis",
 }
+_LEGACY_WAIST_SOURCE_NAMES = frozenset(_LEGACY_LINK_ALIASES)
+_LEGACY_WAIST_CANONICAL_CHILDREN = frozenset({"c_pelvis", "pelvis"})
 
 
 class NameConverter:
@@ -607,7 +609,17 @@ class NameConverter:
         for cand in self._contextual_pattern_candidates(normalized, entity_type, side):
             add(cand)
 
-        for cand in self._root_waist_candidates(source_name, parent, child, entity_type):
+        for cand in self._legacy_waist_joint_candidates(
+            source_name,
+            normalized,
+            parent,
+            child,
+            entity_type,
+            axis,
+        ):
+            add(cand)
+
+        for cand in self._root_waist_candidates(source_name, parent, child, entity_type, axis):
             add(cand)
 
         for cand in self._heuristic_candidates(source_name, normalized, entity_type, axis, side):
@@ -697,12 +709,120 @@ class NameConverter:
             )
         return out
 
+    def _legacy_waist_topology_keys(
+        self,
+        *,
+        source_normalized: str,
+        parent: str | None,
+        child: str | None,
+    ) -> list[str]:
+        if not (parent and child):
+            return []
+        parent_norm = normalize_name(parent)
+        child_norm = normalize_name(child)
+        keys = [
+            f"{parent_norm}_to_{child_norm}",
+            f"{parent_norm}_to_{source_normalized}",
+            f"{source_normalized}_to_{child_norm}",
+        ]
+        if child_norm in _LEGACY_WAIST_CANONICAL_CHILDREN:
+            keys.append(f"{parent_norm}_to_c_waist")
+            keys.append(f"{parent_norm}_to_waist")
+        if parent_norm in _LEGACY_WAIST_CANONICAL_CHILDREN:
+            keys.append(f"c_waist_to_{child_norm}")
+            keys.append(f"waist_to_{child_norm}")
+        if source_normalized in _LEGACY_WAIST_SOURCE_NAMES:
+            for legacy in _LEGACY_WAIST_SOURCE_NAMES:
+                keys.append(f"{parent_norm}_to_{legacy}")
+                keys.append(f"{legacy}_to_{child_norm}")
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for key in keys:
+            if key not in seen:
+                seen.add(key)
+                deduped.append(key)
+        return deduped
+
+    def _legacy_waist_joint_candidates(
+        self,
+        source_name: str,
+        normalized: str,
+        parent: str | None,
+        child: str | None,
+        entity_type: str,
+        axis: Iterable[float] | None,
+    ) -> list[Candidate]:
+        if entity_type != EntityType.JOINT.value:
+            return []
+        if normalized not in _LEGACY_WAIST_SOURCE_NAMES and "waist" not in normalized:
+            return []
+
+        axis_short = axis_vector_to_short(axis, self._axis_tokens)
+        out: list[Candidate] = []
+        seen: set[str] = set()
+        for key in self._legacy_waist_topology_keys(
+            source_normalized=normalized,
+            parent=parent,
+            child=child,
+        ):
+            for cand in self._lookup_alias_index(key, EntityType.JOINT.value):
+                if cand.target in seen:
+                    continue
+                seen.add(cand.target)
+                out.append(cand)
+        if out:
+            if axis_short:
+                matched = [c for c in out if target_matches_axis(c.target, axis_short)]
+                if matched:
+                    return matched
+            return out
+
+        parent_norm = normalize_name(parent or "")
+        child_norm = normalize_name(child or "")
+        legacy_child = (
+            normalized in _LEGACY_WAIST_SOURCE_NAMES
+            or "waist" in child_norm
+            or child_norm in _LEGACY_WAIST_CANONICAL_CHILDREN
+        )
+        if is_preserved_link(parent_norm) and legacy_child:
+            ax = axis_short or "zy"
+            return [
+                Candidate(
+                    target=f"c_pelvis_root_{ax}",
+                    entity=EntityType.JOINT.value,
+                    confidence="high",
+                    source="policy:legacy_waist_root",
+                    mapping_type="direct",
+                    notes=f"parent={parent}, child={child}, source={source_name}",
+                )
+            ]
+
+        legacy_parent = (
+            parent_norm in _LEGACY_WAIST_CANONICAL_CHILDREN
+            or parent_norm in _LEGACY_WAIST_SOURCE_NAMES
+            or normalized in _LEGACY_WAIST_SOURCE_NAMES
+        )
+        if legacy_parent and child_norm and not is_preserved_link(child_norm):
+            ax = axis_short or "yp"
+            return [
+                Candidate(
+                    target=f"c_spine_01_{ax}",
+                    entity=EntityType.JOINT.value,
+                    confidence="high",
+                    source="policy:legacy_waist_spine",
+                    mapping_type="direct",
+                    notes=f"parent={parent}, child={child}, source={source_name}",
+                )
+            ]
+        return []
+
     def _root_waist_candidates(
         self,
         source_name: str,
         parent: str | None,
         child: str | None,
         entity_type: str,
+        axis: Iterable[float] | None = None,
     ) -> list[Candidate]:
         if entity_type != EntityType.JOINT.value:
             return []
@@ -717,12 +837,20 @@ class NameConverter:
 
         if not is_preserved_link(parent_name):
             return []
-        if "waist" not in normalize_name(child_name):
+        child_norm = normalize_name(child_name)
+        source_norm = normalize_name(source_name)
+        legacy_waist_child = (
+            "waist" in child_norm
+            or child_norm in _LEGACY_WAIST_CANONICAL_CHILDREN
+            or source_norm in _LEGACY_WAIST_SOURCE_NAMES
+        )
+        if not legacy_waist_child:
             return []
 
+        axis_short = axis_vector_to_short(axis, self._axis_tokens) or "zy"
         return [
             Candidate(
-                target="c_pelvis_root_zy",
+                target=f"c_pelvis_root_{axis_short}",
                 entity=EntityType.JOINT.value,
                 confidence="high",
                 source="policy:root_pelvis_attachment",
