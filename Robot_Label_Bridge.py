@@ -385,6 +385,12 @@ _LOGICAL_JOINT_RE = re.compile(
     r"(?:^|_)(shoulder|elbow|wrist|hip|ankle|knee|neck|spine|chest|base)_joint$"
 )
 _GENERIC_JOINT_RE = re.compile(r"^joint\d+$")
+_LEGACY_LINK_ALIASES: dict[str, str] = {
+    "c_waist": "c_pelvis",
+    "c_waist_link": "c_pelvis",
+    "waist": "c_pelvis",
+    "waist_link": "c_pelvis",
+}
 
 
 class NameConverter:
@@ -437,6 +443,21 @@ class NameConverter:
                     reasons=[],
                     metadata={"policy": "preserved_link"},
                 )
+            )
+
+        legacy_target = _LEGACY_LINK_ALIASES.get(normalized)
+        if legacy_target and entity_type == EntityType.LINK.value:
+            return self._finalize_link_result(
+                ConversionResult(
+                    source=source_name,
+                    normalized=normalized,
+                    entity=EntityType.LINK.value,
+                    status=ConversionStatus.RESOLVED,
+                    target=legacy_target,
+                    reasons=[],
+                    metadata={"policy": "legacy_link_alias"},
+                ),
+                entity_type=entity_type,
             )
 
         if self._is_logical_joint_without_dof(normalized, entity_type):
@@ -983,6 +1004,15 @@ class NameConverter:
     def _resolve_entity_type(self, source_name: str, normalized: str, entity: str | EntityType) -> str:
         if entity != EntityType.AUTO and entity != EntityType.AUTO.value:
             return normalize_entity_type(entity)
+        if normalized in _LEGACY_LINK_ALIASES:
+            return EntityType.LINK.value
+        alias_entries = self._alias_index.get(normalized, [])
+        if alias_entries:
+            entities = {str(entry.get("entity", "")).lower() for entry in alias_entries}
+            if entities == {EntityType.LINK.value}:
+                return EntityType.LINK.value
+            if entities == {EntityType.JOINT.value}:
+                return EntityType.JOINT.value
         if normalized.endswith("_link") or normalized.endswith("link"):
             return EntityType.LINK.value
         if normalized.endswith("_joint") or "joint" in normalized:
@@ -1174,7 +1204,7 @@ class NameConverter:
             "foot": "ankle",
             "head": "neck",
             "chest": "waist",
-            "waist": "waist",
+            "waist": "pelvis",
         }
         norm = normalize_name(link_name)
         for key, landmark in sorted(mapping.items(), key=lambda kv: -len(kv[0])):
